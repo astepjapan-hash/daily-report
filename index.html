@@ -1151,29 +1151,33 @@ function holidayMembersLabel(h){
   if(!h || !h.members || !h.members.length) return '全員';
   return h.members.map(n=>SURNAME_MAP[n]||n).join('・');
 }
-// その日がこの人にとって休業日か
-function isHolidayFor(dateStr, staffName){
+// その日に登録されている休業日の一覧（1日に何件でも登録できる）
+// 以前の「1日1件」で保存したデータもそのまま読めるようにしている
+function holidaysOn(dateStr){
   const h = companyHolidays[dateStr];
-  if(!h) return false;
-  if(!h.members || !h.members.length) return true; // 対象者の指定なし＝全員
-  return h.members.includes(staffName);
+  if(!h) return [];
+  if(Array.isArray(h)) return h.filter(Boolean);
+  if(h.type) return [h];
+  return Object.values(h).filter(x=>x&&x.type);
+}
+function holidayLabelsOn(dateStr){ return holidaysOn(dateStr).map(holidayLabel).join('／'); }
+// その日がこの人にとって休業日か（1件でも当てはまれば休み）
+function isHolidayFor(dateStr, staffName){
+  return holidaysOn(dateStr).some(h=>!h.members||!h.members.length||h.members.includes(staffName));
 }
 // 入力画面：今日が自分の休業日ならお知らせを出す（入力はできる）
 function updateTodayHoliday(){
   const el=document.getElementById('today-holiday');
   if(!el) return;
   const today=new Date().toLocaleDateString('sv');
-  const h=companyHolidays[today];
+  const list=holidaysOn(today);
+  if(!list.length){ el.style.display='none'; return; }
   const me=currentUser&&currentUser.name;
-  if(h && me && isHolidayFor(today, me)){
-    el.textContent=holidayLabel(h)+'　※今日はお休みです';
-    el.style.display='';
-  }else if(h){
-    el.textContent=holidayLabel(h)+'　※今日は '+holidayMembersLabel(h)+' がお休みです';
-    el.style.display='';
-  }else{
-    el.style.display='none';
-  }
+  const mine=me?list.filter(h=>!h.members||!h.members.length||h.members.includes(me)):[];
+  el.textContent=mine.length
+    ? mine.map(holidayLabel).join('／')+'　※今日はお休みです'
+    : list.map(h=>holidayLabel(h)+'（'+holidayMembersLabel(h)+'）').join('／')+'　※今日はお休みの人がいます';
+  el.style.display='';
 }
 
 let selectedWeather='', siteCount=0, reports={}, leaves={};
@@ -2273,7 +2277,8 @@ function renderCalendar(){
     const dateStr=`${calYear}-${String(calMonth+1).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
     const dow=new Date(calYear,calMonth,d).getDay();
     const hasReport=byDate[dateStr]?.length>0||Object.values(schedules).some(s=>s.date===dateStr)||Object.values(leaves).some(l=>l.date===dateStr&&l.status==='approved')||Object.values(absences).some(a=>a.date===dateStr&&a.status==='approved')||Object.values(drafts).some(d=>d.date===dateStr);
-    const holiday=companyHolidays[dateStr];
+    const holList=holidaysOn(dateStr);
+    const holiday=holList[0];
     const isToday=dateStr===today;
     const isSelected=dateStr===calSelectedDate;
     const count=byDate[dateStr]?.length||0;
@@ -2285,7 +2290,7 @@ function renderCalendar(){
     const draftCount=Object.values(drafts).filter(d=>d.date===dateStr).length;const hasDraft=draftCount>0;
     const dots=(hasReport||hasSchedule||hasKyuka||hasYasumi||hasDraft)?`<div class="cal-dots">${Array.from({length:Math.min(count,3)}).map(()=>'<div class="cal-dot"></div>').join('')}${Array.from({length:Math.min(schedCount,2)}).map(()=>'<div class="cal-dot cal-dot-schedule"></div>').join('')}${Array.from({length:Math.min(kyukaCount,2)}).map(()=>'<div class="cal-dot cal-dot-kyuka"></div>').join('')}${Array.from({length:Math.min(yasumiCount,2)}).map(()=>'<div class="cal-dot cal-dot-yasumi"></div>').join('')}${Array.from({length:Math.min(draftCount,2)}).map(()=>'<div class="cal-dot cal-dot-draft"></div>').join('')}</div>`:'';
     const holIcon=holiday?`<div class="cal-hol-icon">${(HOLIDAY_TYPES[holiday.type]||HOLIDAY_TYPES.other).icon}</div>`:'';
-    html+=`<div class="cal-day ${dow===0?'sun':dow===6?'sat':''} ${hasReport?'has-report':''} ${holiday?'holiday':''} ${isToday?'today':''} ${isSelected?'selected':''}" onclick="selectCalDate('${dateStr}')" ${holiday?`title="${escHtml(holidayLabel(holiday))}"`:''}>
+    html+=`<div class="cal-day ${dow===0?'sun':dow===6?'sat':''} ${hasReport?'has-report':''} ${holiday?'holiday':''} ${isToday?'today':''} ${isSelected?'selected':''}" onclick="selectCalDate('${dateStr}')" ${holiday?`title="${escHtml(holidayLabelsOn(dateStr))}"`:''}>
       <div class="cal-day-num">${d}</div>${holIcon}${dots}
     </div>`;
   }
@@ -2368,10 +2373,12 @@ function renderDayReports(dateStr){
       </div>`).join('')}`:'';
 
   const isEmpty=!schedList.length&&!list.length&&!kyukaList.length&&!yasumiList.length&&!draftList.length;
-  const hol=companyHolidays[dateStr];
-  const holHtml=hol?`<div style="background:#eef2f7;border:1.5px solid #d5dee9;border-radius:12px;padding:12px 14px;margin-bottom:10px">
-      <div style="font-size:14px;font-weight:700;color:#3a5573">${escHtml(holidayLabel(hol))}</div>
-      <div style="font-size:12px;color:#7b8ea3;margin-top:2px">休み：${escHtml(holidayMembersLabel(hol))}（日報の入力はできます）</div>
+  const holList=holidaysOn(dateStr);
+  const holHtml=holList.length?`<div style="background:#eef2f7;border:1.5px solid #d5dee9;border-radius:12px;padding:12px 14px;margin-bottom:10px">
+      ${holList.map((hol,i)=>`<div style="${i?'margin-top:8px;padding-top:8px;border-top:1px solid #d5dee9':''}">
+        <div style="font-size:14px;font-weight:700;color:#3a5573">${escHtml(holidayLabel(hol))}</div>
+        <div style="font-size:12px;color:#7b8ea3;margin-top:2px">休み：${escHtml(holidayMembersLabel(hol))}（日報の入力はできます）</div>
+      </div>`).join('')}
     </div>`:'';
   content.innerHTML=`
     <div class="cal-day-title" style="margin-bottom:10px">${label}</div>
@@ -3948,21 +3955,22 @@ async function renderAdminContent(){
         </div>
         <button class="btn-primary" onclick="submitHolidays()">休業日として登録する</button>
         <div style="margin-top:16px">
-          <div class="collapse-header" onclick="toggleCollapse('collapse-hol-list')" style="font-size:12px;color:#888;font-weight:700;margin-bottom:6px">登録済みの休業日（新しい順・${Object.keys(companyHolidays).length}件） <span class="collapse-arrow" id="arrow-collapse-hol-list">▶</span></div>
+          <div class="collapse-header" onclick="toggleCollapse('collapse-hol-list')" style="font-size:12px;color:#888;font-weight:700;margin-bottom:6px">登録済みの休業日（新しい順・${Object.keys(companyHolidays).reduce((n,d)=>n+holidaysOn(d).length,0)}件） <span class="collapse-arrow" id="arrow-collapse-hol-list">▶</span></div>
           <div class="collapse-body" id="collapse-hol-list">
-          <div style="font-size:11px;color:#aaa;margin-bottom:6px">まとめて削除したいときは、左のチェックを入れて下のボタンを押してください</div>
-          ${Object.keys(companyHolidays).sort((a,b)=>b.localeCompare(a)).slice(0,60).map(d=>{
-            const h=companyHolidays[d];
+          <div style="font-size:11px;color:#aaa;margin-bottom:6px">まとめて削除したいときは、左のチェックを入れて下のボタンを押してください。同じ日に複数登録されている場合は1件ずつ並びます</div>
+          ${Object.keys(companyHolidays).sort((a,b)=>b.localeCompare(a)).slice(0,60).flatMap(d=>{
             const [hy,hm,hd]=d.split('-');
             const dw=['日','月','火','水','木','金','土'][new Date(d+'T00:00:00').getDay()];
-            const who=holidayMembersLabel(h);
-            return `<div style="display:flex;align-items:center;gap:8px;background:#faf8f5;border-radius:10px;padding:10px 14px;margin-bottom:6px">
-              <input type="checkbox" class="hol-del-check" value="${d}" onchange="updateHolDelBtn()" style="width:18px;height:18px;flex-shrink:0">
-              <span style="flex:1;font-size:13px;color:#2d2a26;word-break:break-all">${parseInt(hm)}月${parseInt(hd)}日(${dw})　${escHtml(holidayLabel(h))}
-                <span style="color:${who==='全員'?'#aaa':'#c97a1f'};font-size:12px">［${escHtml(who)}］</span>
-              </span>
-              <button onclick="deleteHoliday('${d}')" style="background:none;border:none;color:#ccc;font-size:16px;cursor:pointer;flex-shrink:0">🗑</button>
-            </div>`;
+            return holidaysOn(d).map((h,i)=>{
+              const who=holidayMembersLabel(h);
+              return `<div style="display:flex;align-items:center;gap:8px;background:#faf8f5;border-radius:10px;padding:10px 14px;margin-bottom:6px">
+                <input type="checkbox" class="hol-del-check" value="${d}|${i}" onchange="updateHolDelBtn()" style="width:18px;height:18px;flex-shrink:0">
+                <span style="flex:1;font-size:13px;color:#2d2a26;word-break:break-all">${parseInt(hm)}月${parseInt(hd)}日(${dw})　${escHtml(holidayLabel(h))}
+                  <span style="color:${who==='全員'?'#aaa':'#c97a1f'};font-size:12px">［${escHtml(who)}］</span>
+                </span>
+                <button onclick="deleteHoliday('${d}',${i})" style="background:none;border:none;color:#ccc;font-size:16px;cursor:pointer;flex-shrink:0">🗑</button>
+              </div>`;
+            });
           }).join('')||'<div class="notice-empty">休業日はまだ登録されていません</div>'}
           <button id="hol-del-selected" onclick="deleteSelectedHolidays()" style="display:none;width:100%;margin-top:4px;padding:11px;background:#fff;color:#e07b4f;border:1.5px solid #e07b4f;border-radius:10px;font-size:13px;font-weight:700;cursor:pointer;font-family:inherit">🗑 選んだ日をまとめて削除</button>
           </div>
@@ -4918,21 +4926,22 @@ async function submitHolidays(){
     if(days.length>366){ alert('一度に登録できるのは1年分までです'); return; }
   }
   const t=HOLIDAY_TYPES[type]||HOLIDAY_TYPES.other;
-  const already=days.filter(d=>companyHolidays[d]);
+  const already=days.filter(d=>holidaysOn(d).length);
   const whoTxt=isAll?'全員':members.join('・');
   let msg=days.length+'日間を「'+t.icon+' '+t.label+'」として休業日に登録します。\n\n'
     +'日付：'+days[0]+(days.length>1?' 〜 '+days[days.length-1]:'')+'\n'
     +'休む人：'+whoTxt+'\n\n';
-  if(already.length) msg+='※このうち'+already.length+'日はすでに休業日として登録されています（上書きします）\n\n';
+  if(already.length) msg+='※このうち'+already.length+'日はすでに別の休業日が登録されています（消さずに追加します）\n\n';
   msg+='※日報のデータは変わりません\n\nよろしいですか？';
   if(!confirm(msg)) return;
 
   const updates={};
   const rec={type, note, createdAt:Date.now(), createdBy:(currentUser&&currentUser.name)||''};
   if(!isAll) rec.members=members; // 全員のときは対象者を持たせない
-  days.forEach(d=>{ updates[d]=rec; });
+  // すでに入っている休業日は消さず、うしろに足す（育休と年末年始など、同じ日に重ねて登録できるように）
+  days.forEach(d=>{ updates[d]=[...holidaysOn(d), rec]; });
   try{
-    await dbFetch('/companyHolidays.json',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(updates)});
+    await dbWrite('/companyHolidays.json',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(updates)});
     Object.assign(companyHolidays, updates);
     document.getElementById('hol-note').value='';
     alert('休業日を登録しました！');
@@ -4940,13 +4949,16 @@ async function submitHolidays(){
   }catch(e){ alert('保存に失敗しました。'); }
 }
 
-async function deleteHoliday(dateStr){
-  const h=companyHolidays[dateStr];
+// その日の「◯件目」だけを外す（同じ日の他の休業日は残す）
+async function deleteHoliday(dateStr, idx){
+  const list=holidaysOn(dateStr);
+  const h=list[idx];
   if(!h) return;
-  if(!confirm(dateStr+'（'+holidayLabel(h)+'）を休業日から外しますか？')) return;
+  if(!confirm(dateStr+'（'+holidayLabel(h)+'・'+holidayMembersLabel(h)+'）を休業日から外しますか？')) return;
+  const rest=list.filter((x,i)=>i!==idx);
   try{
-    await dbFetch('/companyHolidays/'+dateStr+'.json',{method:'DELETE'});
-    delete companyHolidays[dateStr];
+    await dbWrite('/companyHolidays/'+dateStr+'.json',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(rest.length?rest:null)});
+    if(rest.length) companyHolidays[dateStr]=rest; else delete companyHolidays[dateStr];
     renderAdminContent();
     reopenHolidayList();
   }catch(e){ alert('削除に失敗しました。'); }
@@ -4966,23 +4978,34 @@ function updateHolDelBtn(){
   const b=document.getElementById('hol-del-selected');
   if(!b)return;
   b.style.display=n?'block':'none';
-  b.textContent='🗑 選んだ'+n+'日をまとめて削除';
+  b.textContent='🗑 選んだ'+n+'件をまとめて削除';
 }
 
 // チェックを入れた休業日をまとめて削除する
 async function deleteSelectedHolidays(){
-  const days=Array.from(document.querySelectorAll('.hol-del-check:checked')).map(c=>c.value).filter(d=>companyHolidays[d]);
-  if(!days.length)return;
-  const sorted=days.slice().sort();
-  const preview=sorted.slice(0,10).map(d=>d+'（'+holidayLabel(companyHolidays[d])+'）').join('\n')
-    +(sorted.length>10?'\n…ほか'+(sorted.length-10)+'日':'');
-  if(!confirm(sorted.length+'日分を休業日から外します。\n\n'+preview+'\n\nよろしいですか？'))return;
+  // チェックの値は「日付|その日の何件目」。日付ごとにまとめて、選ばれた分だけ取り除く
+  const picked=Array.from(document.querySelectorAll('.hol-del-check:checked')).map(c=>c.value);
+  const byDate={};
+  picked.forEach(v=>{
+    const [d,i]=v.split('|');
+    if(!holidaysOn(d)[+i])return;
+    (byDate[d]=byDate[d]||[]).push(+i);
+  });
+  const dates=Object.keys(byDate).sort();
+  const total=dates.reduce((n,d)=>n+byDate[d].length,0);
+  if(!total)return;
+  const preview=dates.slice(0,10).map(d=>d+'（'+byDate[d].map(i=>holidayLabel(holidaysOn(d)[i])).join('／')+'）').join('\n')
+    +(dates.length>10?'\n…ほか'+(dates.length-10)+'日':'');
+  if(!confirm(total+'件を休業日から外します。\n\n'+preview+'\n\nよろしいですか？'))return;
   const updates={};
-  days.forEach(d=>{updates[d]=null;});
+  dates.forEach(d=>{
+    const rest=holidaysOn(d).filter((x,i)=>!byDate[d].includes(i));
+    updates[d]=rest.length?rest:null;
+  });
   try{
-    await dbFetch('/companyHolidays.json',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(updates)});
-    days.forEach(d=>{delete companyHolidays[d];});
-    alert(days.length+'日分を削除しました');
+    await dbWrite('/companyHolidays.json',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(updates)});
+    Object.entries(updates).forEach(([d,v])=>{ if(v) companyHolidays[d]=v; else delete companyHolidays[d]; });
+    alert(total+'件を削除しました');
     renderAdminContent();
     reopenHolidayList();
   }catch(e){ alert('削除に失敗しました。'); }
