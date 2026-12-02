@@ -3812,6 +3812,7 @@ async function renderAdminContent(){
       <button onclick="showYearReport()" style="width:100%;margin-top:8px;padding:13px 14px;background:#fff;border:1.5px solid #e0d8d0;border-radius:12px;font-size:14px;font-weight:700;color:#2d2a26;cursor:pointer;font-family:inherit;display:flex;align-items:center;justify-content:space-between">📊 年間レポート<span style="color:#e07b4f">▶</span></button>
       <button onclick="showAttendance()" style="width:100%;margin-top:8px;padding:13px 14px;background:#fff;border:1.5px solid #e0d8d0;border-radius:12px;font-size:14px;font-weight:700;color:#2d2a26;cursor:pointer;font-family:inherit;display:flex;align-items:center;justify-content:space-between">🗓 出勤簿<span style="color:#e07b4f">▶</span></button>
       <button onclick="showWageLedger()" style="width:100%;margin-top:8px;padding:13px 14px;background:#fff;border:1.5px solid #e0d8d0;border-radius:12px;font-size:14px;font-weight:700;color:#2d2a26;cursor:pointer;font-family:inherit;display:flex;align-items:center;justify-content:space-between">📒 賃金台帳<span style="color:#e07b4f">▶</span></button>
+      <button onclick="showBantouExport()" style="width:100%;margin-top:8px;padding:13px 14px;background:#fff;border:1.5px solid #e0d8d0;border-radius:12px;font-size:14px;font-weight:700;color:#2d2a26;cursor:pointer;font-family:inherit;display:flex;align-items:center;justify-content:space-between">📤 番頭へ書き出し<span style="color:#e07b4f">▶</span></button>
 
       <div class="section-title collapse-header" style="margin-top:8px" onclick="toggleCollapse('collapse-work')">⏱ 作業時間・作業日数 <span class="collapse-arrow" id="arrow-collapse-work">▶</span></div>
       <div class="collapse-body" id="collapse-work" style="margin-bottom:20px">
@@ -8740,6 +8741,557 @@ function atBreakOverlap(inMin, outMin) {
   return b;
 }
 function atHm(min) { const m = Math.max(0, Math.round(min)); return Math.floor(m / 60) + 'h' + String(m % 60).padStart(2, '0') + 'm'; }
+
+// ══════════════════════════════════════════════════════════════════════════
+// 番頭（別ソフト）への書き出し
+// 番頭の「設定 → 今までの記録をExcelから取り込む」に合わせた8シートのExcelを作る。
+// 1行目の見出しは番頭が列を探すときの目印なので、ひな形どおりから文字を変えないこと。
+// ══════════════════════════════════════════════════════════════════════════
+
+const BT_SHEETS = ['従業員','取引先','現場','予定','日報','休み','安全記録'];
+const BT_HEAD = {
+  '従業員': ['氏名(必須)','ふりがな','社員番号','職種','区分','入社日','退社日','電話','生年月日','住所','緊急連絡先','保険の加入','資格','労務単価','メモ'],
+  '取引先': ['取引先名(必須)','ふりがな','略称','電話','住所','メモ'],
+  '現場':   ['現場名(必須)','取引先名','状態','地区','住所','着工日','完了日','進み具合(%)','施工数量','数量の単位','単価','請負金額','予算原価','メモ'],
+  '予定':   ['日付(必須)','種類','現場名','担当者','作業内容','開始','終了','その日の住所','メモ'],
+  '日報':   ['日付(必須)','氏名(必須)','現場名','出勤','退勤','休憩(分)','出来高','出来高の単位','天気','メモ'],
+  '休み':   ['日付(必須)','休みの種類','休む人','メモ'],
+  '安全記録':['日付(必須)','種類','現場名','記録した人','内容','対策','参加者']
+};
+// 列の幅（読みやすさのためだけ。取り込みには関係しない）
+const BT_COLW = {'メモ':40,'現場名':28,'現場名(必須)':28,'作業内容':24,'内容':24,'対策':24,
+  '担当者':20,'休む人':20,'参加者':20,'住所':24,'その日の住所':24,'取引先名':18,'取引先名(必須)':18,'氏名(必須)':14};
+
+// ── 小さな道具 ──────────────────────────────────────────────
+
+// '2025-04-01' → '2025/4/1'（番頭のひな形の書き方。文字列のまま入れる）
+function btDate(ds) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(ds || ''));
+  return m ? m[1] + '/' + parseInt(m[2], 10) + '/' + parseInt(m[3], 10) : '';
+}
+// 分 → '8:00'（頭のゼロを付けない）
+function btHm(v) {
+  if (v === null || v === undefined || isNaN(v)) return '';
+  return Math.floor(v / 60) + ':' + String(Math.round(v) % 60).padStart(2, '0');
+}
+// 現場名をそろえる：統合設定を当ててから「◯ｐ」より後ろを取り除く
+// （現場・予定・日報の3シートで必ずこれを通す。名前がずれると番頭で別の現場になってしまう）
+function btSite(raw) {
+  const name = String(raw || '').trim();
+  if (!name) return '';
+  const merged = siteAliases[name] || siteAliases[siteKey(name)] || name;
+  return atSiteName(merged) || merged;
+}
+// 何人もいるときは全角の読点でつなぐ（番頭のひな形の決まり）
+function btJoin(arr) {
+  return (arr || []).map(v => String(v || '').trim()).filter(v => v).join('、');
+}
+// 見出しの並びどおりに1行ぶんの配列を作る（列の数え間違いを防ぐため）
+function btRow(sheet, obj) {
+  return BT_HEAD[sheet].map(h => {
+    const v = obj[h];
+    return (v === undefined || v === null) ? '' : v;
+  });
+}
+// 日報のメモ欄：番頭に欄が無い「工程・下地・材料の使用量・一言メモ」をひとまとめにする
+function btReportMemo(s) {
+  const parts = [];
+  if ((s.processes || []).length) parts.push('工程:' + s.processes.join(','));
+  if ((s.shitaji || []).length) parts.push('下地:' + s.shitaji.join(','));
+  const mat = [];
+  if (parseFloat(s.primerKg) > 0) mat.push('プライマー' + s.primerKg + 'kg');
+  const kan = parseInt(s.resinKan) || 0, wari = parseInt(s.resinWari) || 0;
+  if (kan || wari) mat.push('樹脂' + kan + '缶' + (wari ? wari + '割' : ''));
+  if (parseFloat(s.topKg) > 0) mat.push('トップ' + s.topKg + 'kg');
+  if (mat.length) parts.push(mat.join(' '));
+  const note = String(s.note || '').trim();
+  if (note) parts.push(note);
+  return parts.join(' / ');
+}
+
+// ── 書き出す期間 ────────────────────────────────────────────
+
+let _btMode = 'all';  // 'all' = 全期間 / 'range' = 期間を指定
+let _btFrom = '';     // 'YYYY-MM-DD'
+let _btTo   = '';     // 'YYYY-MM-DD'
+
+// その日付が書き出す期間に入っているか
+function btInRange(ds) {
+  if (_btMode !== 'range') return true;
+  const d = String(ds || '');
+  if (!d) return false;
+  if (_btFrom && d < _btFrom) return false;
+  if (_btTo && d > _btTo) return false;
+  return true;
+}
+// 画面に出す期間の言い方
+function btRangeLabel() {
+  if (_btMode !== 'range') return '全期間';
+  if (!_btFrom && !_btTo) return '全期間';
+  return (_btFrom ? btDate(_btFrom) : '最初') + ' 〜 ' + (_btTo ? btDate(_btTo) : '最後');
+}
+
+// ── シートごとの中身を作る ──────────────────────────────────
+
+// 従業員（労務単価だけは給料の固定項目から持ってくる）※期間では絞らない
+function btRowsStaff(users) {
+  return Object.values(users || {})
+    .filter(u => u && String(u.name || '').trim())
+    .sort((a, b) => (a.order || 0) - (b.order || 0))
+    .map(u => {
+      const name = String(u.name).trim();
+      const rate = parseFloat((salaryProfiles[name] || {}).dailyRate);
+      // 「退社日」は必ず空にする。日付を入れると番頭側で退職あつかいになり、ログインできなくなるため
+      return btRow('従業員', { '氏名(必須)': name, '労務単価': (rate > 0 ? rate : '') });
+    });
+}
+
+// 取引先（略称→会社名の対応表から作る。同じ会社名に略称が複数あるときは1行にまとめる）※期間では絞らない
+function btRowsCompany() {
+  const map = companyMap();
+  const byName = {};
+  Object.keys(map).forEach(abbr => {
+    const full = String(map[abbr] || '').trim();
+    if (!full) return;
+    (byName[full] = byName[full] || []).push(String(abbr || '').trim());
+  });
+  // 現場ごとに手で設定した会社名も拾う（対応表に無いものがあるため）
+  Object.values(siteMeta || {}).forEach(v => {
+    const full = v && String(v.company || '').trim();
+    if (full && !byName[full]) byName[full] = [];
+  });
+  if (!byName['住協建設']) byName['住協建設'] = []; // 会社が決まらない現場の既定の取引先
+  return Object.keys(byName).sort().map(full => {
+    const abbrs = byName[full].filter(a => a && a !== full);
+    abbrs.sort((a, b) => a.length - b.length); // 一番短いものを代表の略称にする
+    return btRow('取引先', {
+      '取引先名(必須)': full,
+      '略称': abbrs[0] || '',
+      // 番頭の略称は1つだけなので、残りは消さずにメモへ逃がす
+      'メモ': abbrs.length > 1 ? '別の略称: ' + abbrs.slice(1).join('、') : ''
+    });
+  });
+}
+
+// 日報から「その日・その現場に、誰が入って・何時から何時まで・どの工程をやったか」を引ける表を作る。
+// Astepの予定には 担当者・開始・終了 が無く、作業内容も書かないことがあるので、ここから補う。
+function btSiteDayIndex() {
+  const idx = {};
+  Object.values(reports || {}).forEach(r => {
+    if (!r || !r.date) return;
+    const staff = String(r.staffName || '').trim();
+    (r.sites || []).forEach(s => {
+      const name = btSite(s.name);
+      if (!name) return;
+      const key = r.date + '\t' + name;
+      const o = idx[key] || (idx[key] = { staff: [], procs: [], ins: [], outs: [] });
+      if (staff && o.staff.indexOf(staff) < 0) o.staff.push(staff);
+      (s.processes || []).forEach(p => { if (p && o.procs.indexOf(p) < 0) o.procs.push(p); });
+      const tin = atMin(String(s.timeIn || '')), tout = atMin(String(s.timeOut || ''));
+      if (s.timeIn && !isNaN(tin)) o.ins.push(tin);
+      if (s.timeOut && !isNaN(tout)) o.outs.push(tout);
+    });
+  });
+  return idx;
+}
+
+// 現場（日報から集めて、着工日・完了日・状態を割り出す）
+// 期間を指定したときは「その期間に動きがあった現場」だけを出すが、
+// 着工日・完了日・状態は期間に関係なく全部の日報から出す（本当の日付を入れるため）
+function btRowsSite() {
+  const agg = {}, hit = {};
+  Object.values(reports || {}).forEach(r => {
+    if (!r) return;
+    const d = r.date || '';
+    const inR = btInRange(d);
+    (r.sites || []).forEach(s => {
+      const name = btSite(s.name);
+      if (!name) return;
+      const o = agg[name] || (agg[name] = { first: '', completed: false, completedDate: '' });
+      if (d && (!o.first || d < o.first)) o.first = d;
+      if ((s.processes || []).includes('完了')) {
+        o.completed = true;
+        if (d && (!o.completedDate || d > o.completedDate)) o.completedDate = d;
+      }
+      if (inR) hit[name] = true;
+    });
+  });
+  // 日報がまだ無くても、期間内の予定に出てくる現場は入れておく
+  Object.values(schedules || {}).forEach(v => {
+    if (!v || !btInRange(v.date)) return;
+    const name = btSite(v.site);
+    if (!name) return;
+    if (!agg[name]) agg[name] = { first: '', completed: false, completedDate: '' };
+    hit[name] = true;
+  });
+
+  // 面積・メモ・取引会社を、そろえた現場名で引けるようにする
+  const meta = {};
+  Object.values(siteMeta || {}).forEach(v => {
+    if (!v || !v.name) return;
+    const k = btSite(v.name);
+    if (k) meta[k] = v;
+  });
+  // 住所は予定に書いたもの（いちばん新しい日のもの）を借りる
+  const addr = {}, addrWhen = {};
+  Object.values(schedules || {}).forEach(v => {
+    if (!v || !String(v.address || '').trim()) return;
+    const k = btSite(v.site);
+    if (!k) return;
+    const d = v.date || '';
+    if (!addrWhen[k] || d >= addrWhen[k]) { addrWhen[k] = d; addr[k] = String(v.address).trim(); }
+  });
+
+  return Object.keys(agg).filter(n => hit[n]).sort().map(name => {
+    const o = agg[name], m = meta[name] || {};
+    const area = parseFloat(m.area);
+    return btRow('現場', {
+      '現場名(必須)': name,
+      '取引先名': String(m.company || '').trim() || getCompanyName(name),
+      '状態': o.completed ? '完了' : '施工中',
+      '住所': addr[name] || '',
+      '着工日': btDate(o.first),
+      '完了日': btDate(o.completedDate),
+      '進み具合(%)': o.completed ? 100 : '',
+      '施工数量': (area > 0 ? area : ''),
+      '数量の単位': (area > 0 ? '㎡' : ''),
+      'メモ': String(m.memo || '').trim()
+    });
+  });
+}
+
+// 予定（担当者・開始・終了・書いていない作業内容は、その日の日報から補う）
+function btRowsSchedule() {
+  const idx = btSiteDayIndex();
+  return Object.values(schedules || {})
+    .filter(v => v && v.date && btInRange(v.date))
+    .sort((a, b) => String(a.date).localeCompare(String(b.date)))
+    .map(v => {
+      const site = btSite(v.site);
+      const d = idx[v.date + '\t' + site];
+      const task = String(v.task || '').trim();
+      return btRow('予定', {
+        '日付(必須)': btDate(v.date),
+        '現場名': site,
+        // 誰が行ったかは日報にしか無いので、その日・その現場の日報から持ってくる
+        '担当者': d ? btJoin(d.staff) : '',
+        // 予定に作業内容が書かれていなければ、その日の日報の工程で埋める
+        '作業内容': task || (d && d.procs.length ? d.procs.join('、') : ''),
+        '開始': (d && d.ins.length) ? btHm(Math.min.apply(null, d.ins)) : '',
+        '終了': (d && d.outs.length) ? btHm(Math.max.apply(null, d.outs)) : '',
+        'その日の住所': String(v.address || '').trim()
+      });
+    });
+}
+
+// 日報（1人・1日・1現場で1行。番頭のひな形の決まりに合わせて現場ごとに分ける）
+function btRowsReport() {
+  const list = [];
+  Object.values(reports || {}).forEach(r => {
+    if (!r || !r.date || !String(r.staffName || '').trim()) return;
+    if (!btInRange(r.date)) return;
+    const staff = String(r.staffName).trim();
+    // 同じ人の同じ日で、そろえた現場名が同じになる行は1行にまとめる
+    const bySite = {}, order = [];
+    (r.sites || []).forEach(s => {
+      const name = btSite(s.name);
+      if (!name) return;
+      if (!bySite[name]) { bySite[name] = { ins: [], outs: [], spans: [], memos: [] }; order.push(name); }
+      const o = bySite[name];
+      const tin = atMin(String(s.timeIn || '')), tout = atMin(String(s.timeOut || ''));
+      if (s.timeIn && !isNaN(tin)) o.ins.push(tin);
+      if (s.timeOut && !isNaN(tout)) o.outs.push(tout);
+      if (!isNaN(tin) && !isNaN(tout) && tout > tin) o.spans.push([tin, tout]);
+      const memo = btReportMemo(s);
+      if (memo) o.memos.push(memo);
+    });
+    order.forEach(name => {
+      const o = bySite[name];
+      const a = o.ins.length ? Math.min.apply(null, o.ins) : null;
+      const b = o.outs.length ? Math.max.apply(null, o.outs) : null;
+      let brk = '';
+      if (a !== null && b !== null && b > a) {
+        // 実際に現場にいた時間を出す（時間帯が重なっていればまとめ、会社の休憩と重なった分を引く）
+        let worked = 0;
+        atMergeRanges(o.spans).forEach(sp => { worked += (sp[1] - sp[0]) - atBreakOverlap(sp[0], sp[1]); });
+        // 番頭は「退勤−出勤−休憩」で働いた時間を出すので、
+        // 午前と午後で1度現場を離れた日は、その離れていた時間も休憩に含める
+        brk = Math.max(0, Math.round((b - a) - worked));
+      }
+      list.push({ k: r.date + '\t' + staff + '\t' + name, row: btRow('日報', {
+        '日付(必須)': btDate(r.date),
+        '氏名(必須)': staff,
+        '現場名': name,
+        '出勤': btHm(a),
+        '退勤': btHm(b),
+        '休憩(分)': brk,
+        '天気': String(r.weather || '').trim(),
+        'メモ': o.memos.join(' / ')
+      })});
+    });
+  });
+  list.sort((x, y) => x.k.localeCompare(y.k));
+  return list.map(x => x.row);
+}
+
+// 休み（会社の休業日＋承認済みの有給＋承認済みの休み申請）
+function btRowsHoliday() {
+  const list = [];
+  Object.keys(companyHolidays || {}).forEach(ds => {
+    const v = companyHolidays[ds];
+    if (!v || !btInRange(ds)) return;
+    // 1日に複数登録できるようになる前のデータは配列ではないので、どちらの形でも読めるようにする
+    (Array.isArray(v) ? v : [v]).forEach(h => {
+      if (!h) return;
+      const t = HOLIDAY_TYPES[h.type] || HOLIDAY_TYPES.other;
+      list.push({ d: ds, row: {
+        '日付(必須)': btDate(ds),
+        '休みの種類': t.label,
+        '休む人': btJoin(h.members || []), // 空なら全員の休み
+        'メモ': String(h.note || '').trim()
+      }});
+    });
+  });
+  Object.values(leaves || {}).forEach(v => {
+    if (!v || v.status !== 'approved' || !v.date || !btInRange(v.date)) return;
+    list.push({ d: v.date, row: {
+      '日付(必須)': btDate(v.date), '休みの種類': '有給',
+      '休む人': String(v.staffName || '').trim(), 'メモ': String(v.reason || '').trim()
+    }});
+  });
+  Object.values(absences || {}).forEach(v => {
+    if (!v || v.status !== 'approved' || !v.date || !btInRange(v.date)) return;
+    list.push({ d: v.date, row: {
+      '日付(必須)': btDate(v.date), '休みの種類': '休み',
+      '休む人': String(v.staffName || '').trim(), 'メモ': String(v.reason || '').trim()
+    }});
+  });
+  list.sort((x, y) => String(x.d).localeCompare(String(y.d)));
+  return list.map(x => btRow('休み', x.row));
+}
+
+// 「説明」シートに入れる文章
+function btInfoLines() {
+  return [
+    '番頭 今までの記録の取り込み用Excel',
+    '',
+    'このファイルは Astep（社内アプリ）から自動で書き出したものです。',
+    '書き出した日: ' + new Date().toLocaleDateString('sv'),
+    '対象の期間　: ' + btRangeLabel(),
+    '',
+    '番頭の「設定」→「今までの記録をExcelから取り込む」で、このファイルを選んでください。',
+    '取り込む前に、何件を新しく登録し、何件を直すかが画面に出ます。確かめてから「取り込む」を押します。',
+    '',
+    '【Astepに記録が無いため、空のままにしてある欄】',
+    '・従業員：ふりがな／社員番号／職種／区分／入社日／退社日／電話／生年月日／住所／緊急連絡先／保険の加入／資格',
+    '・取引先：ふりがな／電話／住所',
+    '・現場：地区／単価／請負金額／予算原価',
+    '・予定：種類',
+    '・日報：出来高／出来高の単位',
+    '・安全記録：Astepに該当する機能が無いため、見出しだけの空のシートです',
+    '　※空の欄は、番頭に既に入っている内容を消しません。番頭側で入力した内容はそのまま残ります。',
+    '',
+    '【Astepの記録をどう当てはめたか】',
+    '・現場名は「10ｐ6ｐ」のようなｐ数を取り除いた名前にそろえてあります。',
+    '・日報は「1人・1日・1現場」で1行です。同じ日に2現場へ行った日は2行に分かれています。',
+    '・日報の「休憩(分)」は、現場にいた時間と会社の休憩時間（10:00〜10:30・12:00〜13:00・15:00〜15:30）が重なった分です。',
+    '　午前と午後で一度現場を離れた日は、その離れていた時間も休憩に含めています（働いた時間が合うようにするため）。',
+    '・日報の「メモ」には、番頭に欄が無い 工程・下地・材料の使用量・一言メモ をまとめて入れてあります。',
+    '・予定の「担当者」「開始」「終了」は、その日・その現場の日報から割り出したものです。',
+    '　「作業内容」はAstepの予定に書いてあればそれを、書いていなければその日の日報の工程を入れています。',
+    '　日報がまだ無い予定（これからの予定など）は、これらの欄が空になります。',
+    '・現場の「着工日」はその現場の一番古い日報の日、「完了日」は工程に「完了」が付いた一番新しい日報の日です。',
+    '　期間を指定して書き出した場合も、この2つは期間に関係なく本当の日付が入ります。',
+    '・現場の「施工数量」はAstepに登録した面積（単位は㎡）です。',
+    '・「休み」シートには、会社の休業日と、承認済みの有給・休み（欠勤）申請が入っています。申請中・却下・取消は入れていません。',
+    '・従業員と取引先は、期間を指定した場合でも全員・全社を入れています（名簿なので日付がないため）。',
+    '・在庫は番頭に取り込めないため、入れていません。',
+    '',
+    '【何度取り込んでも大丈夫です】',
+    '・同じ名前の従業員・取引先・現場は、新しく増やさずに今の登録を直します。',
+    '・同じ日の同じ予定・休みや、同じ日の同じ人の日報が既にあれば、取り込みません。'
+  ];
+}
+
+// ── 画面 ────────────────────────────────────────────────────
+
+let _btData = null;   // 作った中身を覚えておく（書き出しボタンで使う）
+let _btUsers = null;  // 読み込んだ従業員（期間を変えて作り直すときに使う）
+
+async function showBantouExport() {
+  if (!adminLoggedIn) return;
+  const content = document.getElementById('admin-content');
+  content.innerHTML = '<div class="loading">読み込み中...</div>';
+  try {
+    const res = await Promise.all([
+      dbFetch('/reports.json'), dbFetch('/users.json'), dbFetch('/salaryProfiles.json'),
+      dbFetch('/companies.json'), dbFetch('/siteMeta.json'), dbFetch('/siteAliases.json'),
+      dbFetch('/schedules.json'), dbFetch('/leaves.json'), dbFetch('/absences.json'),
+      dbFetch('/companyHolidays.json')
+    ]);
+    if (!res.every(x => x.ok)) throw new Error('read');
+    reports = await res[0].json() || {};
+    _btUsers = await res[1].json() || {};
+    salaryProfiles = await res[2].json() || {};
+    companies = await res[3].json() || {};
+    const rawSm = await res[4].json() || {};
+    siteMeta = {}; Object.values(rawSm).forEach(v => { if (v && v.name) siteMeta[v.name] = v; });
+    siteAliases = await res[5].json() || {};
+    schedules = await res[6].json() || {};
+    leaves = await res[7].json() || {};
+    absences = await res[8].json() || {};
+    companyHolidays = await res[9].json() || {};
+  } catch(e) {
+    content.innerHTML = '<div class="wrap"><button onclick="renderAdminContent()" style="background:none;border:none;color:#e07b4f;font-size:14px;font-weight:600;cursor:pointer;font-family:inherit;padding:0;margin-bottom:12px">← 戻る</button><div class="notice-empty">読み込みに失敗しました。電波の良い場所でもう一度開いてください</div></div>';
+    return;
+  }
+  // 期間を指定したときの初期値は「今年の1月1日〜今日」
+  if (!_btFrom) _btFrom = new Date().getFullYear() + '-01-01';
+  if (!_btTo) _btTo = new Date().toLocaleDateString('sv');
+  btRebuild();
+}
+
+// いまの期間で中身を作り直して、画面を描き直す
+function btRebuild() {
+  _btData = {
+    '従業員': btRowsStaff(_btUsers || {}),
+    '取引先': btRowsCompany(),
+    '現場': btRowsSite(),
+    '予定': btRowsSchedule(),
+    '日報': btRowsReport(),
+    '休み': btRowsHoliday(),
+    '安全記録': []
+  };
+  renderBantouExport();
+}
+
+function btSetMode(mode) {
+  _btMode = mode;
+  btRebuild();
+}
+
+function btSetRange() {
+  const f = document.getElementById('bt-from'), t = document.getElementById('bt-to');
+  let from = f ? f.value : '', to = t ? t.value : '';
+  // 逆に入れてしまったときは入れ替える
+  if (from && to && from > to) { const w = from; from = to; to = w; }
+  _btFrom = from; _btTo = to;
+  _btMode = 'range';
+  btRebuild();
+}
+
+function renderBantouExport() {
+  const d = _btData || {};
+  const cnt = k => (d[k] || []).length;
+  const esc = s => escHtml(String(s));
+  const isRange = (_btMode === 'range');
+
+  // 予定のうち、日報から担当者を埋められた行がいくつあるか（空のまま取り込まれると困るので画面に出す）
+  const plans = d['予定'] || [];
+  const filled = plans.filter(r => String(r[3] || '') !== '').length;
+
+  const rows = [
+    ['従業員', cnt('従業員') + '人', '名簿なので期間に関係なく全員'],
+    ['取引先', cnt('取引先') + '件', '名簿なので期間に関係なく全社'],
+    ['現場', cnt('現場') + '件', '期間内に動きがあった現場'],
+    ['予定', cnt('予定') + '件', filled + '件は担当者・時刻を日報から補えました'],
+    ['日報', cnt('日報') + '行', '1人・1日・1現場で1行'],
+    ['休み', cnt('休み') + '件', '休業日・承認済みの有給と休み'],
+    ['安全記録', '0件', 'Astepに記録が無いので空']
+  ].map(r => '<tr><td style="padding:7px 8px;border-bottom:1px solid #ede8e2;font-weight:700;white-space:nowrap">' + r[0]
+    + '</td><td style="padding:7px 8px;border-bottom:1px solid #ede8e2;text-align:right;white-space:nowrap">' + r[1]
+    + '</td><td style="padding:7px 8px;border-bottom:1px solid #ede8e2;color:#888;font-size:11.5px">' + r[2]
+    + '</td></tr>').join('');
+
+  const warn = (plans.length && filled < plans.length)
+    ? '<div style="margin-top:8px;font-size:12px;color:#a04040;line-height:1.7">※ 予定 ' + (plans.length - filled)
+      + '件は、その日の日報がまだ無いため 担当者・開始・終了 が空のままです（これからの予定など）。</div>'
+    : '';
+
+  document.getElementById('admin-content').innerHTML =
+  '<div class="wrap">'
+  + '<button onclick="renderAdminContent()" style="background:none;border:none;color:#e07b4f;font-size:14px;font-weight:600;cursor:pointer;font-family:inherit;padding:0;margin-bottom:12px">← 戻る</button>'
+  + '<div class="page-title">📤 番頭へ書き出し</div>'
+  + '<div class="page-sub">番頭の「今までの記録をExcelから取り込む」に合う形で、記録を1つのExcelにまとめます</div>'
+
+  // 期間の切り替え
+  + '<div style="display:flex;gap:4px;background:#f5f0ea;border-radius:10px;padding:3px;margin-top:14px">'
+  + '<button class="stats-seg-btn' + (isRange ? '' : ' active') + '" onclick="btSetMode(\'all\')">全期間</button>'
+  + '<button class="stats-seg-btn' + (isRange ? ' active' : '') + '" onclick="btSetMode(\'range\')">期間を指定</button>'
+  + '</div>'
+  + (isRange
+      ? '<div class="card" style="margin-top:10px">'
+        + '<div style="display:flex;align-items:center;gap:8px">'
+        + '<input type="date" id="bt-from" value="' + esc(_btFrom) + '" onchange="btSetRange()" style="flex:1;min-width:0">'
+        + '<span style="color:#888">〜</span>'
+        + '<input type="date" id="bt-to" value="' + esc(_btTo) + '" onchange="btSetRange()" style="flex:1;min-width:0">'
+        + '</div>'
+        + '<div style="margin-top:8px;font-size:11.5px;color:#888;line-height:1.7">予定・日報・休みを、この期間のぶんだけ書き出します。従業員と取引先は名簿なので全員ぶん入ります。</div>'
+        + '</div>'
+      : '')
+
+  + '<div class="card" style="margin-top:12px;padding:4px 6px"><table style="width:100%;border-collapse:collapse;font-size:13px">' + rows + '</table></div>'
+  + warn
+  + '<button class="btn-excel" id="bt-export-btn" style="width:100%;margin-top:14px" onclick="bantouExportExcel()">📥 番頭の取り込み用Excelを書き出す</button>'
+
+  + '<div class="card" style="margin-top:16px;background:#fdf8f2;border:1.5px solid #f0e2d2">'
+  + '<div class="section-title" style="margin-bottom:6px">使い方</div>'
+  + '<div style="font-size:12.5px;line-height:1.85;color:#555">'
+  + '1. 上のボタンを押すと「番頭取り込み_Astep_日付.xlsx」が保存されます。<br>'
+  + '2. 番頭の「設定」→「今までの記録をExcelから取り込む」で、そのファイルを選びます。<br>'
+  + '3. 取り込む前に「新しく登録する件数・直す件数」が出るので、確かめてから取り込みます。<br>'
+  + '4. 何度取り込んでも、同じ名前のものは増えずに直されるだけです。'
+  + '</div>'
+  + '<div class="section-title" style="margin:14px 0 6px">予定の 担当者・作業内容・開始・終了 について</div>'
+  + '<div style="font-size:12.5px;line-height:1.85;color:#555">'
+  + 'Astepの予定にはこれらの欄が無いので、<b>その日・その現場の日報から割り出して</b>入れています。<br>'
+  + '・担当者＝その日その現場に入った人（複数なら「、」でつなぎます）<br>'
+  + '・開始・終了＝その日その現場の、いちばん早い入場からいちばん遅い退場まで<br>'
+  + '・作業内容＝予定に書いてあればそれを、無ければその日の工程（下地・プライマーなど）'
+  + '</div>'
+  + '<div class="section-title" style="margin:14px 0 6px">空のままで出る欄</div>'
+  + '<div style="font-size:12.5px;line-height:1.85;color:#555">'
+  + 'Astepに記録が無いため、次の欄は空で出ます。番頭側で入力した内容が消えることはありません。<br>'
+  + '・従業員：ふりがな／社員番号／職種／区分／入社日／退社日／電話／生年月日／住所／緊急連絡先／保険／資格<br>'
+  + '・取引先：ふりがな／電話／住所<br>'
+  + '・現場：地区／単価／請負金額／予算原価<br>'
+  + '・予定：種類<br>'
+  + '・日報：出来高／出来高の単位<br>'
+  + '・安全記録：見出しだけの空シート'
+  + '</div></div></div>';
+}
+
+function bantouExportExcel() {
+  if (!adminLoggedIn) { alert('出力は管理者のみ可能です。'); return; }
+  if (typeof XLSX === 'undefined') { alert('Excel出力ライブラリが読み込まれていません'); return; }
+  if (!_btData) { alert('読み込みが終わってからもう一度押してください。'); return; }
+  const btn = document.getElementById('bt-export-btn');
+  if (btn) { btn.disabled = true; btn.textContent = '書き出し中...'; }
+  // 日報が数万行になることがあるので、「書き出し中」を画面に出してから作りはじめる
+  setTimeout(function() {
+    try {
+      const wb = XLSX.utils.book_new();
+      const info = XLSX.utils.aoa_to_sheet(btInfoLines().map(t => [t]));
+      info['!cols'] = [{wch:95}];
+      XLSX.utils.book_append_sheet(wb, info, '説明');
+      BT_SHEETS.forEach(name => {
+        const head = BT_HEAD[name];
+        const ws = XLSX.utils.aoa_to_sheet([head].concat(_btData[name] || []));
+        ws['!cols'] = head.map(h => ({ wch: BT_COLW[h] || Math.max(10, h.length + 4) }));
+        XLSX.utils.book_append_sheet(wb, ws, name);
+      });
+      // 期間を指定したときは、ファイル名にもその期間を入れる（取り違え防止）
+      const stamp = (_btMode === 'range')
+        ? (_btFrom || '最初').replace(/-/g, '') + '-' + (_btTo || '最後').replace(/-/g, '')
+        : '全期間_' + new Date().toLocaleDateString('sv');
+      XLSX.writeFile(wb, '番頭取り込み_Astep_' + stamp + '.xlsx');
+      showToast('📥 書き出しました！');
+    } catch(e) {
+      alert('書き出しに失敗しました。もう一度お試しください。');
+    }
+    if (btn) { btn.disabled = false; btn.textContent = '📥 番頭の取り込み用Excelを書き出す'; }
+  }, 50);
+}
 
 async function showAttendance() {
   if (!adminLoggedIn) return;
