@@ -7883,7 +7883,8 @@ function zkRenderAdminContent() {
     
     '<div style="margin-top:8px"><button class="btn-primary" onclick="saveCatQty()">💾 保存する</button></div>' +
     '<div style="margin-top:6px"><button class="btn-secondary" onclick="saveAllQty()" style="width:100%;padding:10px;background:#fff;color:#888;border:1.5px solid #e0d8d0;border-radius:12px;font-size:13px;cursor:pointer;font-family:inherit;">全カテゴリ一括保存</button></div>' +
-    '<div style="margin-top:8px"><button class="btn-secondary" onclick="exportInventoryExcel()" style="width:100%;padding:12px;background:#1d7044;color:#fff;border:none;border-radius:12px;font-size:14px;font-weight:700;cursor:pointer;font-family:inherit;">📥 在庫データをExcelで出力（バックアップ）</button></div>' +
+    '<div style="margin-top:8px"><button class="btn-secondary" onclick="exportInventoryExcel()" style="width:100%;padding:12px;background:#1d7044;color:#fff;border:none;border-radius:12px;font-size:14px;font-weight:700;cursor:pointer;font-family:inherit;">📥 在庫＋入出庫履歴をExcelで出力（バックアップ）</button></div>' +
+    '<div style="font-size:11px;color:#aaa;margin:4px 0 0;line-height:1.6">Excelファイルは2枚組です。1枚目「在庫データ」＝今の在庫数、2枚目「入出庫履歴」＝持ち出し・入庫・受け渡し・加工の全記録。<br>復元で戻るのは1枚目の<b>在庫数だけ</b>です（履歴は記録として残すためのものです）</div>' +
     '<div style="margin-top:8px"><button class="btn-secondary" onclick="triggerImport()" style="width:100%;padding:12px;background:#fff;color:#2858b0;border:1.5px solid #2858b0;border-radius:12px;font-size:14px;font-weight:700;cursor:pointer;font-family:inherit;">📤 Excelから在庫を復元</button></div>' +
     '</div>';
 }
@@ -8018,22 +8019,78 @@ function triggerImport() {
   el.click();
 }
 
-// 在庫バックアップ（Excel出力）
-function exportInventoryExcel() {
+// 入出庫履歴の「種別」を日本語にする（受け渡し・加工もひと目で分かるように）
+// ※受け渡しは「渡した人＝入庫／受け取った人＝出庫」として記録されている（在庫の合計は変わらない）
+function movKindLabel(m) {
+  if (m.processing) return m.type === 'out' ? '加工（使った材料）' : '加工（できた材料）';
+  if (m.handover)   return m.type === 'in'  ? '受け渡し（渡した）' : '受け渡し（受け取った）';
+  return m.type === 'out' ? '持ち出し（出庫）' : '入庫';
+}
+// 登録した日時を「2026-12-02 14:30」の形にする
+function fmtDateTime(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  if (isNaN(d.getTime())) return '';
+  return d.toLocaleDateString('sv') + ' ' + String(d.getHours()).padStart(2,'0') + ':' + String(d.getMinutes()).padStart(2,'0');
+}
+
+// 在庫バックアップ（Excel出力：1枚目=現在の在庫／2枚目=入出庫履歴）
+async function exportInventoryExcel() {
   if(!adminLoggedIn){alert('出力は管理者のみ可能です。');return;}
   if (typeof XLSX === 'undefined') { alert('Excel出力ライブラリが読み込まれていません'); return; }
   const now = new Date();
   const dateStr = now.toLocaleDateString('sv');
+
+  // 入出庫履歴は保存されている全件を取り直す（画面に出ていない古い分も残すため）
+  let movAll = movements;
+  try {
+    const res = await dbFetch('/movements.json');
+    const j = await res.json();
+    if (j) movAll = j;
+  } catch(e) { /* 通信できないときは画面に読み込んである分で出す */ }
+
+  const wb = XLSX.utils.book_new();
+
+  // ── シート1：現在の在庫 ──
   const data = [['品目ID', '品目名', 'カテゴリ', '単位', '現在庫']];
   ITEMS_MASTER.forEach(item => {
     data.push([item.id, item.name, CAT_LABELS[item.category] || item.category, item.unit, getQty(item.id)]);
   });
-  const wb = XLSX.utils.book_new();
   const ws = XLSX.utils.aoa_to_sheet(data);
   ws['!cols'] = [{wch:15},{wch:20},{wch:10},{wch:8},{wch:10}];
   XLSX.utils.book_append_sheet(wb, ws, '在庫データ');
+
+  // ── シート2：入出庫履歴（新しい順） ──
+  const catOf = {};
+  ITEMS_MASTER.forEach(it => { catOf[it.id] = CAT_LABELS[it.category] || it.category; });
+  const histRows = [['日付', '種別', '品目名', 'カテゴリ', '数量', '単位', '在庫増減', '担当者', 'メモ', '登録日時', '品目ID', '記録ID']];
+  const movList = Object.entries(movAll || {}).filter(([,m]) => m && m.itemId);
+  movList.sort((a,b) => (b[1].date||'').localeCompare(a[1].date||'') || ((b[1].createdAt||0) - (a[1].createdAt||0)));
+  movList.forEach(([key, m]) => {
+    const q = parseFloat(m.qty) || 0;
+    histRows.push([
+      m.date || '',
+      movKindLabel(m),
+      m.itemName || '',
+      catOf[m.itemId] || '',
+      q,
+      m.unit || '',
+      m.type === 'in' ? q : -q,
+      m.staff || '',
+      m.note || '',
+      fmtDateTime(m.createdAt),
+      m.itemId || '',
+      key
+    ]);
+  });
+  const wsH = XLSX.utils.aoa_to_sheet(histRows);
+  wsH['!cols'] = [{wch:11},{wch:20},{wch:22},{wch:10},{wch:8},{wch:6},{wch:9},{wch:10},{wch:26},{wch:17},{wch:15},{wch:22}];
+  // 見出し行に絞り込み（フィルター）を付ける：Excel上で品目名・担当者・種別から探せる
+  wsH['!autofilter'] = { ref: 'A1:L' + histRows.length };
+  XLSX.utils.book_append_sheet(wb, wsH, '入出庫履歴');
+
   XLSX.writeFile(wb, '在庫バックアップ_' + dateStr + '.xlsx');
-  showToast('📥 バックアップを出力しました！');
+  showToast('📥 バックアップを出力しました！（履歴' + (histRows.length - 1) + '件）');
 }
 
 // 在庫復元（Excelから読み込み）
@@ -8044,7 +8101,8 @@ async function importInventoryExcel(input) {
   reader.onload = async (e) => {
     try {
       const wb = XLSX.read(e.target.result, {type:'array'});
-      const ws = wb.Sheets[wb.SheetNames[0]];
+      // 「在庫データ」のシートを読む（履歴シートを間違って読まないように名前で探す）
+      const ws = wb.Sheets['在庫データ'] || wb.Sheets[wb.SheetNames[0]];
       const data = XLSX.utils.sheet_to_json(ws, {header:1});
       if (data.length < 2) { alert('データが見つかりません'); return; }
       const updates = {};
