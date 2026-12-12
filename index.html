@@ -7867,6 +7867,27 @@ function zkRenderAdminContent() {
       '</div></div>';
   }).join('');
 
+  // ── 在庫の金額（単価を入れた品目だけの概算。管理者ページなので全員には見えない） ──
+  // 表示中の分類ぶんと、全品目ぶんの両方を出す
+  const sumVal = list => list.reduce((s, it) => s + getQty(it.id) * getPrice(it.id), 0);
+  const noPriceCnt = list => list.filter(it => getQty(it.id) > 0 && !getPrice(it.id)).length;
+  const valAll = sumVal(ITEMS_MASTER);
+  const valCat = sumVal(filteredItems);
+  const missAll = noPriceCnt(ITEMS_MASTER);
+  const missCat = noPriceCnt(filteredItems);
+  const catName = catLabels[adminCatFilter] || adminCatFilter;
+  const moneyHtml = valAll > 0
+    ? '<div style="background:#fdf8f2;border:1px solid #f0e4d4;border-radius:12px;padding:12px 14px;margin-bottom:8px">' +
+      '<div style="font-size:11px;color:#c49a6a;font-weight:700">💰 今ある在庫の金額（仕入値ベース）</div>' +
+      '<div style="font-size:22px;font-weight:800;color:#c97a1f;margin-top:2px">約' + Math.round(valAll).toLocaleString() + '円</div>' +
+      (adminCatFilter !== 'all'
+        ? '<div style="font-size:12px;color:#7a6a55;font-weight:700;margin-top:4px">うち' + catName + '　約' + Math.round(valCat).toLocaleString() + '円</div>'
+        : '') +
+      '<div style="font-size:10px;color:#c49a6a;margin-top:5px;line-height:1.6">在庫数 × 仕入値（￥）の合計です。' +
+      (missAll ? '在庫があるのに単価が未入力の品目が' + (adminCatFilter !== 'all' ? catName + 'で' + missCat + '品目／全体で' + missAll + '品目' : missAll + '品目') + 'あり、その分は入っていません。' : 'すべての在庫品目に単価が入っています。') +
+      '<br>管理者のみ表示</div></div>'
+    : '<div style="background:#f7f7f7;border:1px solid #e0d8d0;border-radius:12px;padding:10px 12px;margin-bottom:8px;font-size:11px;color:#888;line-height:1.6">💰 在庫の金額は、下の各品目に￥（仕入値）を入れて保存すると出ます</div>';
+
   const filterHtml = cats.map(c =>
     '<button class="filter-btn ' + (adminCatFilter === c ? 'active' : '') + '" onclick="setAdminCatFilter(\'' + c + '\')">' + catLabels[c] + '</button>'
   ).join('');
@@ -7877,6 +7898,7 @@ function zkRenderAdminContent() {
     '<div class="page-sub">現在庫を直接設定・初期設定</div>' +
     '<div style="font-size:11px;color:#2858b0;margin:0 0 6px">￥＝仕入値（1缶・1個あたり）。入れた品目だけ、管理者向けの材料費計算に使われます</div>' +
     '<div id="admin-cat-filter" style="position:sticky;top:102px;z-index:50;background:#f5f0ea;padding:6px 0 4px;margin:0 -16px;padding-left:16px;overflow-x:auto;display:flex;gap:6px;-webkit-overflow-scrolling:touch;margin-bottom:4px">' + filterHtml + '</div>' +
+    moneyHtml +
     '<div class="section-title">在庫数を設定（' + filteredItems.length + '品目）</div>' +
     (filteredItems.length ? itemsHtml : '<div class="empty">該当する品目がありません</div>') +
     
@@ -7962,6 +7984,7 @@ async function saveCatQty() {
     // alertSettingsをFirebaseから再読み込みして在庫タブに反映
     const alertRes = await dbFetch('/alertSettings.json');
     alertSettings = await alertRes.json() || {};
+    zkRenderAdminContent(); // 保存後に「在庫の金額」を数え直して表示を更新する
   } catch(e) { alert('保存に失敗しました。'); }
 }
 
@@ -7999,6 +8022,7 @@ async function saveAllQty() {
       dbWrite('/itemPrices.json', { method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify(priceObj) })
     ]);
     showToast('✅ 保存しました！');
+    zkRenderAdminContent(); // 保存後に「在庫の金額」を数え直して表示を更新する
   } catch(e) { alert('保存に失敗しました。'); }
 }
 
