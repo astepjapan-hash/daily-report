@@ -6048,7 +6048,6 @@ const ITEMS_MASTER = [
   {id:'overflow25',    name:'オーバーフロー25',     unit:'個',   category:'drain',   alert:2},
   {id:'overflow30',    name:'オーバーフロー30',     unit:'個',   category:'drain',   alert:2},
   {id:'overflow40',    name:'オーバーフロー40',     unit:'個',   category:'drain',   alert:2},
-  {id:'damo_yoko',     name:'ダモ横ドレン',         unit:'個',   category:'drain',   alert:2},
   {id:'damo_yoko_st',  name:'ダモ横ストレーナー',   unit:'個',   category:'drain',   alert:2},
   {id:'damo_tate_st',  name:'ダモ縦ストレーナー',   unit:'個',   category:'drain',   alert:2},
   {id:'kakugata_yoko', name:'角型横ドレン',         unit:'個',   category:'drain',   alert:2},
@@ -9862,7 +9861,8 @@ function yrTables(d) {
     staffRows.push([n, a ? yrFmt(Math.round(a * 10) / 10) + '㎡' : '-', ten ? Math.floor(ten / 10) + '缶' + (ten % 10) + '割' : '-']);
   });
   const compRows = [['会社', '件数', '数量(㎡)']];
-  Object.entries(d.byCompany).sort((a, b) => b[1].count - a[1].count).forEach(([c, v]) => {
+  // 件数の多い順。件数が同じときは数量（㎡）の多い順に並べる
+  Object.entries(d.byCompany).sort((a, b) => (b[1].count - a[1].count) || (b[1].area - a[1].area)).forEach(([c, v]) => {
     compRows.push([c, v.count + '件', yrFmt(Math.round(v.area * 10) / 10) + '㎡']);
   });
   return { monthRows, staffRows, compRows };
